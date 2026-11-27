@@ -1,12 +1,12 @@
 // Vercel Cron target: GET /api/check-exams
 //
 // The CS department does NOT post exam schedules as new blog announcements.
-// Instead there's one static page ("Πρόγραμμα Εξετάσεων") listing schedule
-// documents newest-first; when a new exam period is announced, a new
-// .docx link is added to the TOP of that list (the old ones stay below it
-// under a "Παλαιότερα Προγράμματα" separator).
+// The new site (cs.uowm.gr/el/) has no exams page anymore either: the
+// "Σπουδές" page keeps one "Πρόγραμμα εξεταστικής" entry in its
+// undergraduate documents list, and its link gets swapped to a new file
+// under /docs/cs/YYYY/ whenever a new exam period is announced.
 //
-// So: fetch that page, look at whichever document link is currently first,
+// So: fetch that page, read the link of the "Πρόγραμμα εξεταστικής" entry,
 // and compare it against the link we saw last time (stored in Upstash
 // Redis). If it changed, download the new doc, extract its text, and post
 // it to Discord via webhook.
@@ -18,7 +18,9 @@ import pdfParse from "pdf-parse";
 
 const EXAMS_PAGE_URL =
   process.env.EXAMS_PAGE_URL ||
-  "https://cs.uowm.gr/archiki-selida/programma-spoudwn/programma-exetaseon/";
+  "https://cs.uowm.gr/el/studies/";
+const DOC_LABEL = /^πρόγραμμα εξεταστικής/i;
+const DOC_EXT = /\.(docx?|pdf)(\?|#|$)/i;
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL;
 const LAST_SEEN_KEY = "uowm:exams-page:last-doc-url";
 // Προσωρινή άδεια + Φοιτητές
@@ -44,8 +46,13 @@ async function fetchBuffer(url) {
   return Buffer.from(arrBuf);
 }
 
-// Finds the first document link on the exam schedule page — that's always
-// the current/most recent one, per how the department maintains this page.
+// Each document on the page is
+//   <a class="doc-item" href="/docs/cs/2026/....docx">
+//     <span class="doc-item-label">Πρόγραμμα εξεταστικής</span>
+//     <span class="doc-item-note">Επαναληπτική Σεπτεμβρίου 2025-2026, ...</span>
+//   </a>
+// so pick the one whose label is "Πρόγραμμα εξεταστικής". Falls back to an
+// "exams" file name in case they rename the label.
 async function fetchCurrentExamDoc() {
   const res = await fetch(EXAMS_PAGE_URL, {
     headers: { "User-Agent": "uowm-exam-watcher/1.0 (+discord relay)" },
@@ -58,16 +65,26 @@ async function fetchCurrentExamDoc() {
   const html = await res.text();
   const $ = cheerio.load(html);
 
-  const content = $(".entry-content, article .entry-content, article").first();
-  const scope = content.length ? content : $("body");
+  const docs = $("a[href]")
+    .toArray()
+    .map((el) => {
+      const a = $(el);
+      const href = a.attr("href");
+      const name = a.find(".doc-item-label, .quick-label").first().text().replace(/\s+/g, " ").trim();
+      const note = a.find(".doc-item-note, .quick-note").first().text().replace(/\s+/g, " ").trim();
+      return { href, name, note };
+    })
+    .filter((d) => DOC_EXT.test(d.href));
 
-  const link = scope.find('a[href$=".docx"], a[href$=".doc"], a[href$=".pdf"]').first();
-  if (!link.length) {
-    throw new Error("No document link found on the exam schedule page");
+  const doc =
+    docs.find((d) => DOC_LABEL.test(d.name)) ||
+    docs.find((d) => /exams?[-_]/i.test(d.href.split("/").pop()));
+  if (!doc) {
+    throw new Error("No exam schedule document found on the studies page");
   }
 
-  const url = new URL(link.attr("href"), EXAMS_PAGE_URL).toString();
-  const label = link.text().trim();
+  const url = new URL(doc.href, EXAMS_PAGE_URL).toString();
+  const label = [doc.name, doc.note].filter(Boolean).join(" — ") || url.split("/").pop();
   return { url, label };
 }
 

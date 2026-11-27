@@ -1,20 +1,19 @@
 # uowm-exam-watcher
 
-Watches the CS department's exam-schedule page (`cs.uowm.gr`) for a newly
+Watches the CS department's site (`cs.uowm.gr`) for a newly
 published/updated schedule document, extracts its text, and posts it (plus
 the original file) to a Discord channel via webhook. Runs on a Vercel Cron
 schedule.
 
 ## How it decides what's "new"
 
-The department doesn't post exam schedules as blog announcements — they
-maintain one static page,
-[Πρόγραμμα Εξετάσεων](https://cs.uowm.gr/archiki-selida/programma-spoudwn/programma-exetaseon/),
-where the **first** document link is always the current schedule; older
-ones stay below it under a "Παλαιότερα Προγράμματα" separator.
+The department doesn't post exam schedules as blog announcements. On the
+new site the [Σπουδές](https://cs.uowm.gr/el/studies/) page has a single
+"Πρόγραμμα εξεταστικής" entry in its documents list, and its link gets
+swapped to a new file under `/docs/cs/YYYY/` when a new schedule is out.
 
-Every run, the function fetches that page, reads whichever `.docx`/`.doc`/
-`.pdf` link is currently first, and compares its URL against the one it
+Every run, the function fetches that page, reads the link of the
+"Πρόγραμμα εξεταστικής" entry, and compares its URL against the one it
 saw last time (stored in Upstash Redis under `uowm:exams-page:last-doc-url`).
 If it's different, that's a new schedule: download it, extract the text
 (via `mammoth` for .docx, `pdf-parse` for .pdf), and relay it to Discord.
@@ -73,18 +72,16 @@ can confirm detection looks right before letting it post for real.
 ## If the department changes how the page works
 
 The one thing likely to need a tweak later: `fetchCurrentExamDoc()` in
-`api/check-exams.js` assumes the schedule documents live inside a
-`.entry-content` (or `article`) element as `<a href="....docx">` links,
-newest first — standard WordPress page markup. If they restructure that
-page (different layout, oldest-first ordering, etc.), adjust the selector
-or ordering logic there.
+`api/check-exams.js` looks for the `<a class="doc-item">` link whose
+`.doc-item-label` starts with "Πρόγραμμα εξεταστικής" (falling back to a
+file named `exams-...`). If they rename the entry or move it to another
+page, adjust `EXAMS_PAGE_URL` / `DOC_LABEL` there. Same goes for
+`api/check-timetable.mjs` and its "Ωρολόγιο πρόγραμμα" entry.
 
 ## Timetable watcher
 
-`api/check-timetable.js` watches the
-[Ωρολόγιο Πρόγραμμα](https://cs.uowm.gr/archiki-selida/orologio-programma-mathimaton/)
-page. It picks the newest document (highest `/uploads/YYYY/MM/` path, ties go
-to the first link on the page), converts it to PDF by rendering the .docx
+`api/check-timetable.mjs` watches the "Ωρολόγιο πρόγραμμα μαθημάτων" entry
+on the same [Σπουδές](https://cs.uowm.gr/el/studies/) page, converts it to PDF by rendering the .docx
 with `docx-preview` in headless Chromium (`@sparticuz/chromium`, free, no
 LibreOffice needed), posts it to Discord in an embed with
 the PDF attached, then pings the `Προσωρινή άδεια` and `Φοιτητές` roles. The last posted URL is

@@ -3,8 +3,8 @@
 // .mjs on purpose: @sparticuz/chromium and puppeteer-core are ESM-only, and a
 // plain .js function here gets compiled to CommonJS by Vercel.
 //
-// Watches the "Ωρολόγιο Πρόγραμμα Μαθημάτων" page, picks the newest document,
-// converts it to PDF (docx-preview + headless Chromium, no paid services),
+// Watches the "Ωρολόγιο πρόγραμμα μαθημάτων" entry on the "Σπουδές" page of
+// the new site (cs.uowm.gr/el/studies/), converts its document to PDF (docx-preview + headless Chromium, no paid services),
 // posts it to Discord in an embed with the PDF attached, then pings the
 // Προσωρινή άδεια and Φοιτητές roles.
 //
@@ -22,7 +22,8 @@ const require = createRequire(import.meta.url);
 
 const PAGE_URL =
   process.env.TIMETABLE_PAGE_URL ||
-  "https://cs.uowm.gr/archiki-selida/orologio-programma-mathimaton/";
+  "https://cs.uowm.gr/el/studies/";
+const DOC_LABEL = /^(ωρολόγιο πρόγραμμα|πρόγραμμα μαθημάτων)/i;
 const WEBHOOK_URL = process.env.TIMETABLE_WEBHOOK_URL || process.env.DISCORD_WEBHOOK_URL;
 // Προσωρινή άδεια + Φοιτητές
 const PING_ROLE_IDS = (process.env.TIMETABLE_PING_ROLE_IDS || "1553097744984571935,1553095048260751390")
@@ -55,34 +56,38 @@ async function fetchBuffer(url, init = {}) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-// Newest = highest /wp-content/uploads/YYYY/MM/ path. Ties (same month) go to
-// whichever link appears first on the page, since the department lists
-// newest-first.
+// The page has a single timetable entry
+//   <a class="doc-item" href="/docs/cs/2026/timetable-....docx">
+//     <span class="doc-item-label">Ωρολόγιο πρόγραμμα μαθημάτων</span>
+//     <span class="doc-item-note">Χειμερινό εξάμηνο 2026-2027</span>
+//   </a>
+// whose link gets swapped when a new one is out. Falls back to a "timetable"
+// file name in case they rename the label.
 async function fetchNewestTimetable() {
   const res = await fetch(PAGE_URL, { headers: UA });
   if (!res.ok) throw new Error(`Timetable page fetch failed: ${res.status} ${res.statusText}`);
   const $ = cheerio.load(await res.text());
 
-  const content = $(".entry-content, article .entry-content, article").first();
-  const scope = content.length ? content : $("body");
+  const docs = $("a[href]")
+    .toArray()
+    .map((el) => {
+      const a = $(el);
+      const clean = (sel) => a.find(sel).first().text().replace(/\s+/g, " ").trim();
+      return {
+        href: a.attr("href"),
+        name: clean(".doc-item-label, .quick-label"),
+        note: clean(".doc-item-note, .quick-note"),
+      };
+    })
+    .filter((d) => DOC_EXT.test(d.href));
 
-  const links = [];
-  scope.find("a[href]").each((order, el) => {
-    const href = $(el).attr("href");
-    if (!href || !DOC_EXT.test(href)) return;
-    const url = new URL(href, PAGE_URL).toString();
-    const m = url.match(/\/uploads\/(\d{4})\/(\d{2})\//);
-    links.push({
-      url,
-      label: $(el).text().replace(/\s+/g, " ").trim() || fileNameOf(url),
-      stamp: m ? Number(m[1]) * 100 + Number(m[2]) : 0,
-      order,
-    });
-  });
+  const doc =
+    docs.find((d) => DOC_LABEL.test(d.name)) ||
+    docs.find((d) => /timetable|orologio/i.test(d.href.split("/").pop()));
+  if (!doc) throw new Error("No timetable document found on the studies page");
 
-  if (!links.length) throw new Error("No document link found on the timetable page");
-  links.sort((a, b) => b.stamp - a.stamp || a.order - b.order);
-  const { url, label } = links[0];
+  const url = new URL(doc.href, PAGE_URL).toString();
+  const label = [doc.name, doc.note].filter(Boolean).join(" — ") || fileNameOf(url);
   return { url, label };
 }
 
